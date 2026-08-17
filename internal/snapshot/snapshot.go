@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 )
 
-// TempName is the staging file, deliberately in the same directory as the final
-// snapshot so os.Rename stays within one filesystem and therefore atomic.
+// TempName lives in the same directory as the final snapshot so os.Rename stays
+// within one filesystem, which is what makes it atomic.
 const TempName = "snapshot.tmp"
 
 type Snapshot struct {
@@ -21,17 +21,15 @@ type Snapshot struct {
 	Hash      string            `json:"hash"`
 }
 
-// Save writes snap atomically: full contents to a temp file, fsync, then
-// rename over the previous snapshot. A crash at any point leaves either the old
-// snapshot or the new one intact — never a half-written file, which is why the
-// snapshot is never written in place.
+// Save writes to a temp file, fsyncs it, then renames it over the previous
+// snapshot. A crash leaves either the old snapshot or the new one, never a
+// half-written file — which is why nothing is written in place.
 func Save(path string, snap Snapshot) error {
 	return save(path, snap, nil)
 }
 
-// SaveWithHook is Save with an injection point that runs after the temp file is
-// synced and before the rename. A hook returning an error simulates a crash in
-// exactly the window the atomic rename exists to protect.
+// SaveWithHook runs beforeRename after the temp file is synced, so a test can
+// crash inside the exact window the rename protects.
 func SaveWithHook(path string, snap Snapshot, beforeRename func() error) error {
 	return save(path, snap, beforeRename)
 }
@@ -65,8 +63,8 @@ func save(path string, snap Snapshot, beforeRename func() error) error {
 		return fmt.Errorf("snapshot: rename: %w", err)
 	}
 
-	// The rename is a directory change, so the directory itself needs syncing
-	// for the swap to survive a crash.
+	// The rename is a directory change, so the directory needs its own fsync for
+	// the swap to survive a crash.
 	return syncDir(dir)
 }
 
@@ -101,8 +99,7 @@ func syncDir(dir string) error {
 	return nil
 }
 
-// Load returns (nil, nil) when no snapshot exists yet, which is the normal
-// first-boot case.
+// Load returns (nil, nil) when no snapshot exists yet — the first-boot case.
 func Load(path string) (*Snapshot, error) {
 	payload, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {

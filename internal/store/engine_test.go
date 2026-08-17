@@ -143,10 +143,9 @@ func TestSubmitAfterShutdownIsRejected(t *testing.T) {
 	}
 }
 
-// Commands accepted before cancellation must still be answered, not dropped.
-// The channel is unbuffered and the writer is slowed down so submitters are
-// provably parked on the send when cancellation arrives — that is the case the
-// drain protocol exists for.
+// Commands accepted before cancellation must still be answered. The channel is
+// unbuffered and the writer slowed down, so submitters are provably parked on
+// the send when cancellation arrives — the case drain exists for.
 func TestShutdownDrainsAcceptedCommands(t *testing.T) {
 	const submitters = 32
 

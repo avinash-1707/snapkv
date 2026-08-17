@@ -30,9 +30,8 @@ const (
 )
 
 // TestCrashRecoveryHashEquivalence re-executes this test binary as a child that
-// writes concurrently and is hard-killed with os.Exit past a snapshot. The
-// parent then proves snapshot+tail replay and full-log replay agree on a
-// sha256 of state — not merely that the state "looks right".
+// writes concurrently and is hard-killed past a snapshot. The parent then proves
+// snapshot+tail replay and full-log replay agree on a sha256 of state.
 func TestCrashRecoveryHashEquivalence(t *testing.T) {
 	if os.Getenv(crashChildEnv) == "1" {
 		runCrashChild(t)
@@ -75,8 +74,7 @@ func TestCrashRecoveryHashEquivalence(t *testing.T) {
 			len(allEvents), snap.LastIndex)
 	}
 
-	// The tail comes from the snapshot's byte offset, so this exercises the real
-	// restart path rather than slicing the already-decoded log.
+	// Read the tail from the snapshot's byte offset, i.e. the real restart path.
 	tail := readLogFrom(t, dir, snap.LogOffset)
 	recovered := store.Rebuild(snap, tail)
 

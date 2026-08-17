@@ -18,8 +18,7 @@ import (
 // Frame layout on disk: [4-byte big-endian payload length][JSON payload].
 const frameHeaderSize = 4
 
-// MaxFrameSize bounds a single event so a corrupt length prefix cannot make
-// the reader allocate an absurd buffer.
+// MaxFrameSize keeps a corrupt length prefix from driving a huge allocation.
 const MaxFrameSize = 8 << 20
 
 type Log struct {
@@ -57,9 +56,8 @@ func Open(path string, logger *slog.Logger) (*Log, error) {
 		offset: info.Size(),
 		logger: logger.With("component", "eventlog"),
 	}
-	// Per-append fsync persists the file's contents, but the directory entry for
-	// a freshly created log needs its own fsync — otherwise a crash can lose the
-	// whole file along with every event already acknowledged as durable.
+	// Appends fsync the file's contents, but a newly created file also needs its
+	// directory entry synced or a crash can lose the whole log.
 	if err := syncDir(filepath.Dir(path)); err != nil {
 		file.Close()
 		return nil, err
@@ -81,17 +79,15 @@ func syncDir(dir string) error {
 	return nil
 }
 
-// Offset is the byte position one past the last durable frame, i.e. where the
-// next frame will start. Snapshots record this so replay can skip the prefix
-// the snapshot already covers.
+// Offset is where the next frame will start. Snapshots record it so replay can
+// skip the prefix they already cover.
 func (l *Log) Offset() int64 { return l.offset }
 
 func (l *Log) Path() string { return l.path }
 
-// Append writes one event and does not return nil until it is on stable
-// storage. Flush pushes the bytes out of the userspace buffer into the kernel;
-// Sync forces the kernel to persist them. Returning before Sync would let the
-// caller believe an event survived a power loss when it did not.
+// Append does not return nil until the event is on stable storage: Flush moves
+// the bytes into the kernel, Sync persists them. Returning any earlier would
+// promise durability the event does not have.
 func (l *Log) Append(e event.Event) error {
 	if l.poisoned != nil {
 		return fmt.Errorf("eventlog: refusing append after earlier write failure: %w", l.poisoned)
@@ -125,10 +121,9 @@ func (l *Log) Append(e event.Event) error {
 	return nil
 }
 
-// fail rolls the file back to the last durable frame and refuses further
-// appends. Without the rollback, l.offset would keep counting from a frame that
-// never landed, and every snapshot taken afterwards would record a LogOffset
-// pointing into the middle of a frame.
+// fail rolls back to the last durable frame and stops accepting appends.
+// Without the rollback, offset would count a frame that never landed and later
+// snapshots would record a LogOffset pointing mid-frame.
 func (l *Log) fail(err error) error {
 	l.poisoned = err
 	l.buf.Reset(l.file)
@@ -139,9 +134,8 @@ func (l *Log) fail(err error) error {
 	return err
 }
 
-// ReadFrom decodes every complete frame starting at offset. A truncated
-// trailing frame is dropped without an error: a crash between the length
-// prefix and the payload is expected, not corruption.
+// ReadFrom decodes every complete frame starting at offset. A torn trailing
+// frame is dropped without an error, since a crash mid-append is expected.
 func (l *Log) ReadFrom(offset int64) ([]event.Event, error) {
 	file, err := os.Open(l.path)
 	if err != nil {
@@ -175,9 +169,8 @@ func (l *Log) ReadFrom(offset int64) ([]event.Event, error) {
 		remaining -= frameHeaderSize
 
 		length := int64(binary.BigEndian.Uint32(header[:]))
-		// A zero or oversized length means the prefix itself is garbage — e.g.
-		// zero-filled bytes from a crash. Treating it as a torn tail keeps
-		// startup possible; erroring here would make the store unopenable.
+		// Garbage prefix (e.g. zero-filled bytes from a crash): treat it as a
+		// torn tail, since erroring here would make the store unopenable.
 		if length == 0 || length > MaxFrameSize {
 			l.logger.Warn("dropping torn tail: implausible frame length", "offset", pos, "declared", length)
 			break
@@ -196,8 +189,7 @@ func (l *Log) ReadFrom(offset int64) ([]event.Event, error) {
 
 		var e event.Event
 		if err := json.Unmarshal(payload, &e); err != nil {
-			// The frame was complete, so this is real corruption rather than a
-			// torn write, and callers should see it.
+			// The frame was complete, so this is corruption, not a torn write.
 			return events, fmt.Errorf("eventlog: decode event at %d: %w", pos, err)
 		}
 		events = append(events, e)

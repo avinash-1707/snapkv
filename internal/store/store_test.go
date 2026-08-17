@@ -153,8 +153,7 @@ func TestApplyDeleteRemovesKey(t *testing.T) {
 	}
 }
 
-// Export must copy, so later mutations cannot reach into a snapshot already
-// handed to the caller.
+// Export must copy, so later writes cannot reach into an already-taken snapshot.
 func TestExportIsDetached(t *testing.T) {
 	s := store.New()
 	s.Apply(event.Event{Type: event.TypeSet, Key: "k", Value: []byte("v1"), Index: 1})

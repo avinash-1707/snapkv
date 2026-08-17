@@ -14,8 +14,7 @@ import (
 	"github.com/avinash-1707/snapkv/internal/snapshot"
 )
 
-// SnapshotInterval is how many applied events trigger an automatic snapshot,
-// which is what keeps replay time bounded.
+// SnapshotInterval bounds replay time: an automatic snapshot every N events.
 const SnapshotInterval = 500
 
 const (
@@ -26,7 +25,7 @@ const (
 // ErrEngineClosed is returned to callers that submit after shutdown began.
 var ErrEngineClosed = errors.New("store: engine closed")
 
-// command kinds. cmdSnapshot rides the same channel as mutations so an explicit
+// cmdSnapshot rides the same channel as mutations so an explicitly requested
 // snapshot still runs on the writer goroutine.
 const cmdSnapshot = "Snapshot"
 
@@ -49,9 +48,9 @@ type Config struct {
 	OnApplied func(e event.Event)
 }
 
-// Engine owns the log and the store. Every mutation funnels through cmds, and
-// only the goroutine running Run reads from it — that channel is the entire
-// concurrency control, which is why neither the map nor the log needs a mutex.
+// Engine owns the log and the store. Every mutation funnels through cmds and
+// only the goroutine running Run reads from it: that channel is the whole
+// concurrency model, which is why neither the map nor the log needs a mutex.
 type Engine struct {
 	cmds   chan command
 	log    *eventlog.Log
@@ -232,9 +231,9 @@ func (e *Engine) handle(cmd command) {
 	// Append only returns nil once fsync has completed, so the ack below is a
 	// genuine durability promise, not just an in-memory one.
 	if err := e.log.Append(ev); err != nil {
-		// SIMPLIFIED: a real system would halt the writer here, since a failed
-		// append may have left a partial frame; replay drops it as a torn tail
-		// only if it is the last frame in the log.
+		// The index is not advanced and nothing is applied. The log has already
+		// rolled itself back and refuses further appends, so later commands fail
+		// too rather than silently reusing this index.
 		e.logger.Error("append failed", "op_id", cmd.opID, "index", ev.Index, "err", err)
 		cmd.result <- err
 		return
@@ -305,9 +304,9 @@ func (e *Engine) submit(ctx context.Context, cmd command) error {
 		return ctx.Err()
 	}
 
-	// Once the command is on the channel it will be handled, so the result is
-	// awaited unconditionally: abandoning it here would leave the caller unsure
-	// whether the write happened.
+	// A queued command is always handled, so the result is awaited
+	// unconditionally: giving up here would leave the caller unsure whether the
+	// write happened.
 	return <-cmd.result
 }
 

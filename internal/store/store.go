@@ -12,8 +12,8 @@ import (
 	"github.com/avinash-1707/snapkv/internal/snapshot"
 )
 
-// Store is not safe for concurrent use by design: exactly one goroutine (the
-// engine's writer) touches it, so it carries no mutex.
+// Store is deliberately not safe for concurrent use: only the engine's writer
+// goroutine touches it, so it needs no mutex.
 type Store struct {
 	data      map[string][]byte
 	lastIndex uint64
@@ -39,9 +39,8 @@ func Rebuild(snap *snapshot.Snapshot, tail []event.Event) *Store {
 	return s
 }
 
-// Apply mutates state for one event. It is total on purpose — replay must never
-// fail partway through a log, so an unrecognized type is skipped rather than
-// panicking.
+// Apply never fails: replay must not stop partway through a log, so an
+// unrecognized type is skipped rather than panicking.
 func (s *Store) Apply(e event.Event) {
 	switch e.Type {
 	case event.TypeSet:
@@ -54,9 +53,9 @@ func (s *Store) Apply(e event.Event) {
 	}
 }
 
-// Hash is the determinism check the whole project rests on. Go randomizes map
-// iteration order, so keys are sorted before hashing; without the sort the same
-// state would hash differently on every run.
+// Hash is the determinism check the project rests on. Go randomizes map
+// iteration order, so keys must be sorted before hashing — otherwise the same
+// state hashes differently on every run.
 func (s *Store) Hash() string {
 	keys := make([]string, 0, len(s.data))
 	for k := range s.data {
@@ -85,8 +84,7 @@ func (s *Store) Get(key string) ([]byte, bool) {
 }
 
 // Export copies current state into a snapshot value. logOffset must be the log
-// position matching this state, i.e. taken right after the last applied event
-// was appended.
+// position that matches this state.
 func (s *Store) Export(logOffset int64) snapshot.Snapshot {
 	data := make(map[string][]byte, len(s.data))
 	for k, v := range s.data {
