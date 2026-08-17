@@ -168,7 +168,10 @@ func run(ctx context.Context, logger *slog.Logger, w workload) error {
 					err = engine.Set(ctx, opID, key, []byte(fmt.Sprintf("value-%d", i)))
 				}
 				if err != nil {
-					failures <- fmt.Errorf("op %s: %w", opID, err)
+					// Ctrl-C is a clean stop, not a failure.
+					if !errors.Is(err, context.Canceled) && !errors.Is(err, store.ErrEngineClosed) {
+						failures <- fmt.Errorf("op %s: %w", opID, err)
+					}
 					return
 				}
 			}
@@ -196,25 +199,28 @@ func run(ctx context.Context, logger *slog.Logger, w workload) error {
 // verify is the equivalence proof: recover the way a restart does, then replay
 // the raw log from event zero, and compare cryptographic state hashes.
 func verify(logger *slog.Logger, dir string) error {
-	log, err := eventlog.Open(filepath.Join(dir, store.LogFileName), logger)
-	if err != nil {
-		return err
+	logPath := filepath.Join(dir, store.LogFileName)
+	if _, err := os.Stat(logPath); err != nil {
+		return fmt.Errorf("no log to verify at %s: %w", logPath, err)
 	}
-	defer log.Close()
 
 	snap, err := snapshot.Load(filepath.Join(dir, store.SnapshotFileName))
 	if err != nil {
 		return err
 	}
-
-	var snapshotOffset int64
-	var snapshotIndex uint64
-	if snap != nil {
-		snapshotOffset = snap.LogOffset
-		snapshotIndex = snap.LastIndex
+	// Without a snapshot both replays read the same bytes, which would make the
+	// comparison below prove nothing.
+	if snap == nil {
+		return fmt.Errorf("no snapshot in %s: run enough operations to trigger one", dir)
 	}
 
-	tail, err := log.ReadFrom(snapshotOffset)
+	log, err := eventlog.Open(logPath, logger)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+
+	tail, err := log.ReadFrom(snap.LogOffset)
 	if err != nil {
 		return err
 	}
@@ -228,13 +234,16 @@ func verify(logger *slog.Logger, dir string) error {
 
 	logger.Info("replay compared",
 		"component", "cmd",
-		"snapshot_last_index", snapshotIndex,
-		"snapshot_offset", snapshotOffset,
+		"snapshot_last_index", snap.LastIndex,
+		"snapshot_offset", snap.LogOffset,
 		"tail_events", len(tail),
 		"total_events", len(allEvents),
 		"snapshot_tail_hash", recovered.Hash(),
 		"full_replay_hash", full.Hash())
 
+	if len(tail) >= len(allEvents) {
+		return fmt.Errorf("snapshot covers no events, comparison would be trivial")
+	}
 	if recovered.Hash() != full.Hash() {
 		return fmt.Errorf("hash mismatch: snapshot+tail %s != full replay %s", recovered.Hash(), full.Hash())
 	}
