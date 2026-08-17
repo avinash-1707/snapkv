@@ -13,10 +13,12 @@ const (
 )
 
 type Event struct {
-	ID        string    `json:"id"`
-	Type      string    `json:"type"`
-	Key       string    `json:"key"`
-	Value     []byte    `json:"value,omitempty"`
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	Key  string `json:"key"`
+	// No omitempty: it would drop an explicitly empty value, so Set(k, []byte{})
+	// would come back as nil after replay.
+	Value     []byte    `json:"value"`
 	Timestamp time.Time `json:"timestamp"`
 	Index     uint64    `json:"index"`
 }
