@@ -117,6 +117,11 @@ func Open(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 
+	if err := validateRestore(snap, tail); err != nil {
+		log.Close()
+		return nil, err
+	}
+
 	st := Rebuild(snap, tail)
 	logger.Info("state restored",
 		"from_snapshot", snap != nil,
@@ -145,6 +150,26 @@ func snapshotLastIndex(snap *snapshot.Snapshot) uint64 {
 		return 0
 	}
 	return snap.LastIndex
+}
+
+// validateRestore refuses to start on state that replay cannot vouch for. A
+// silently short tail would make the writer reuse indexes already in the log,
+// and a snapshot that no longer matches its own hash is corrupt.
+func validateRestore(snap *snapshot.Snapshot, tail []event.Event) error {
+	if snap != nil {
+		if got := Rebuild(snap, nil).Hash(); got != snap.Hash {
+			return fmt.Errorf("store: snapshot hash %s does not match its contents (%s)", snap.Hash, got)
+		}
+	}
+
+	expected := snapshotLastIndex(snap) + 1
+	for _, e := range tail {
+		if e.Index != expected {
+			return fmt.Errorf("store: log tail jumps to index %d, expected %d", e.Index, expected)
+		}
+		expected++
+	}
+	return nil
 }
 
 // Run is the single writer. It must be called exactly once, from one goroutine;
@@ -274,7 +299,11 @@ func (e *Engine) submit(ctx context.Context, cmd command) error {
 	defer e.inflight.Done()
 
 	cmd.result = make(chan error, 1)
-	e.cmds <- cmd
+	select {
+	case e.cmds <- cmd:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 
 	// Once the command is on the channel it will be handled, so the result is
 	// awaited unconditionally: abandoning it here would leave the caller unsure
