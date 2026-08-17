@@ -144,9 +144,20 @@ func TestSubmitAfterShutdownIsRejected(t *testing.T) {
 }
 
 // Commands accepted before cancellation must still be answered, not dropped.
+// The channel is unbuffered and the writer is slowed down so submitters are
+// provably parked on the send when cancellation arrives — that is the case the
+// drain protocol exists for.
 func TestShutdownDrainsAcceptedCommands(t *testing.T) {
+	const submitters = 32
+
 	dir := t.TempDir()
-	eng, err := store.Open(store.Config{Dir: dir, Logger: testLogger(), CommandBuffer: 32})
+	queued := make(chan struct{}, submitters)
+	eng, err := store.Open(store.Config{
+		Dir:           dir,
+		Logger:        testLogger(),
+		CommandBuffer: 0,
+		OnApplied:     func(event.Event) { time.Sleep(time.Millisecond) },
+	})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -154,7 +165,6 @@ func TestShutdownDrainsAcceptedCommands(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go eng.Run(ctx)
 
-	const submitters = 32
 	var wg sync.WaitGroup
 	accepted := make(chan struct{}, submitters)
 
@@ -163,6 +173,7 @@ func TestShutdownDrainsAcceptedCommands(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			opID := fmt.Sprintf("op-%02d", i)
+			queued <- struct{}{}
 			err := eng.Set(context.Background(), opID, opID, []byte(opID))
 			if err == nil {
 				accepted <- struct{}{}
@@ -172,12 +183,20 @@ func TestShutdownDrainsAcceptedCommands(t *testing.T) {
 		}()
 	}
 
+	// Cancel only once every submitter is in flight.
+	for i := 0; i < submitters; i++ {
+		<-queued
+	}
 	cancel()
+
 	wg.Wait()
 	eng.Wait()
 	close(accepted)
 
 	acks := len(accepted)
+	if acks == 0 {
+		t.Fatal("no command was accepted, the drain path was never exercised")
+	}
 	if err := eng.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -270,9 +289,10 @@ func TestRestartFromSnapshotMatchesFullReplay(t *testing.T) {
 					t.Fatalf("delete: %v", err)
 				}
 			}
+			// State is only safe to read once the writer goroutine has exited.
+			stopSecond()
 			restartedHash := second.State().Hash()
 			lastIndex := second.State().LastIndex()
-			stopSecond()
 
 			if lastIndex != uint64(tc.opsBefore+tc.opsAfter) {
 				t.Fatalf("lastIndex %d, want %d", lastIndex, tc.opsBefore+tc.opsAfter)
@@ -300,8 +320,8 @@ func TestSnapshotNowIsHonored(t *testing.T) {
 	if err := eng.SnapshotNow(ctx); err != nil {
 		t.Fatalf("snapshot now: %v", err)
 	}
-	wantHash := eng.State().Hash()
 	stop()
+	wantHash := eng.State().Hash()
 
 	snap, err := snapshot.Load(filepath.Join(dir, store.SnapshotFileName))
 	if err != nil || snap == nil {

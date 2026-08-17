@@ -18,10 +18,13 @@ import (
 )
 
 const (
-	crashChildEnv    = "SNAPKV_CRASH_CHILD"
-	crashDirEnv      = "SNAPKV_CRASH_DIR"
-	crashInterval    = 500
-	crashAtIndex     = 730
+	crashChildEnv = "SNAPKV_CRASH_CHILD"
+	crashDirEnv   = "SNAPKV_CRASH_DIR"
+	crashInterval = 500
+	crashAtIndex  = 730
+	// Distinct from 1 so the parent can tell a real simulated crash apart from
+	// the child failing for any other reason.
+	crashExitCode    = 99
 	crashClients     = 8
 	crashOpsPerClien = 200
 )
@@ -49,8 +52,9 @@ func TestCrashRecoveryHashEquivalence(t *testing.T) {
 
 	err := child.Run()
 	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
-		t.Fatalf("expected child to die with exit code 1, got %v\nchild output:\n%s", err, out.String())
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != crashExitCode {
+		t.Fatalf("expected child to die with exit code %d, got %v\nchild output:\n%s",
+			crashExitCode, err, out.String())
 	}
 
 	// Step 3: recover through the snapshot plus whatever tail survived.
@@ -117,7 +121,7 @@ func runCrashChild(t *testing.T) {
 			// Hard kill from inside the writer: no flush, no snapshot, no
 			// graceful drain — exactly what a power loss looks like.
 			if e.Index >= crashAtIndex {
-				os.Exit(1)
+				os.Exit(crashExitCode)
 			}
 		},
 	})
@@ -143,6 +147,7 @@ func runCrashChild(t *testing.T) {
 					err = eng.Set(ctx, opID, key, []byte(opID))
 				}
 				if err != nil {
+					fmt.Fprintf(os.Stderr, "child submit %s failed: %v\n", opID, err)
 					return
 				}
 			}
