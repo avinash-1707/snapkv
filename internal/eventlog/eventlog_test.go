@@ -189,6 +189,66 @@ func TestTornLengthPrefixIsDropped(t *testing.T) {
 	assertSameEvents(t, events[:2], got)
 }
 
+// A crash can leave zero-filled bytes where a length prefix should be; that
+// must not make the log unreadable.
+func TestZeroLengthTrailingFrameIsDropped(t *testing.T) {
+	l, path := openLog(t)
+	events := makeEvents(2, 16)
+	for _, e := range events {
+		if err := l.Append(e); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+
+	junk, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatalf("open for junk write: %v", err)
+	}
+	if _, err := junk.Write([]byte{0, 0, 0, 0}); err != nil {
+		t.Fatalf("write junk: %v", err)
+	}
+	junk.Close()
+
+	got, err := l.ReadFrom(0)
+	if err != nil {
+		t.Fatalf("zero-length frame must not error: %v", err)
+	}
+	assertSameEvents(t, events, got)
+}
+
+// After a write failure the log must roll back to the last durable frame and
+// refuse further appends, so the tracked offset can never outrun the file.
+func TestAppendAfterFailureIsRefused(t *testing.T) {
+	l, path := openLog(t)
+	events := makeEvents(2, 16)
+	if err := l.Append(events[0]); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	durableOffset := l.Offset()
+
+	// Closing the file underneath the writer is the simplest real write failure.
+	if err := l.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := l.Append(events[1]); err == nil {
+		t.Fatal("expected append to fail on a closed file")
+	}
+	if l.Offset() != durableOffset {
+		t.Fatalf("offset moved to %d after a failed append, want %d", l.Offset(), durableOffset)
+	}
+	if err := l.Append(events[1]); err == nil {
+		t.Fatal("expected append to be refused after a write failure")
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if info.Size() != durableOffset {
+		t.Fatalf("file size %d, want %d", info.Size(), durableOffset)
+	}
+}
+
 func TestOpenResumesExistingLog(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "events.log")

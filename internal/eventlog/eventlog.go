@@ -28,6 +28,9 @@ type Log struct {
 	buf    *bufio.Writer
 	offset int64
 	logger *slog.Logger
+
+	// poisoned is set by the first failed write; every later Append refuses.
+	poisoned error
 }
 
 // Open creates or reopens the log at path in append mode.
@@ -54,8 +57,28 @@ func Open(path string, logger *slog.Logger) (*Log, error) {
 		offset: info.Size(),
 		logger: logger.With("component", "eventlog"),
 	}
+	// Per-append fsync persists the file's contents, but the directory entry for
+	// a freshly created log needs its own fsync — otherwise a crash can lose the
+	// whole file along with every event already acknowledged as durable.
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		file.Close()
+		return nil, err
+	}
+
 	l.logger.Info("log opened", "path", path, "offset", l.offset)
 	return l, nil
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("eventlog: open dir: %w", err)
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil {
+		return fmt.Errorf("eventlog: fsync dir: %w", err)
+	}
+	return nil
 }
 
 // Offset is the byte position one past the last durable frame, i.e. where the
@@ -70,6 +93,10 @@ func (l *Log) Path() string { return l.path }
 // Sync forces the kernel to persist them. Returning before Sync would let the
 // caller believe an event survived a power loss when it did not.
 func (l *Log) Append(e event.Event) error {
+	if l.poisoned != nil {
+		return fmt.Errorf("eventlog: refusing append after earlier write failure: %w", l.poisoned)
+	}
+
 	payload, err := json.Marshal(e)
 	if err != nil {
 		return fmt.Errorf("eventlog: marshal event %d: %w", e.Index, err)
@@ -81,21 +108,35 @@ func (l *Log) Append(e event.Event) error {
 	var header [frameHeaderSize]byte
 	binary.BigEndian.PutUint32(header[:], uint32(len(payload)))
 	if _, err := l.buf.Write(header[:]); err != nil {
-		return fmt.Errorf("eventlog: write header: %w", err)
+		return l.fail(fmt.Errorf("eventlog: write header: %w", err))
 	}
 	if _, err := l.buf.Write(payload); err != nil {
-		return fmt.Errorf("eventlog: write payload: %w", err)
+		return l.fail(fmt.Errorf("eventlog: write payload: %w", err))
 	}
 	if err := l.buf.Flush(); err != nil {
-		return fmt.Errorf("eventlog: flush: %w", err)
+		return l.fail(fmt.Errorf("eventlog: flush: %w", err))
 	}
 	if err := l.file.Sync(); err != nil {
-		return fmt.Errorf("eventlog: fsync: %w", err)
+		return l.fail(fmt.Errorf("eventlog: fsync: %w", err))
 	}
 
 	l.offset += frameHeaderSize + int64(len(payload))
 	l.logger.Debug("event appended", "index", e.Index, "op", e.Type, "key", e.Key, "offset", l.offset)
 	return nil
+}
+
+// fail rolls the file back to the last durable frame and refuses further
+// appends. Without the rollback, l.offset would keep counting from a frame that
+// never landed, and every snapshot taken afterwards would record a LogOffset
+// pointing into the middle of a frame.
+func (l *Log) fail(err error) error {
+	l.poisoned = err
+	l.buf.Reset(l.file)
+	if truncErr := l.file.Truncate(l.offset); truncErr != nil {
+		l.logger.Error("rollback to last durable frame failed", "offset", l.offset, "err", truncErr)
+	}
+	l.logger.Error("log write failed, log is now read-only", "offset", l.offset, "err", err)
+	return err
 }
 
 // ReadFrom decodes every complete frame starting at offset. A truncated
@@ -134,6 +175,13 @@ func (l *Log) ReadFrom(offset int64) ([]event.Event, error) {
 		remaining -= frameHeaderSize
 
 		length := int64(binary.BigEndian.Uint32(header[:]))
+		// A zero or oversized length means the prefix itself is garbage — e.g.
+		// zero-filled bytes from a crash. Treating it as a torn tail keeps
+		// startup possible; erroring here would make the store unopenable.
+		if length == 0 || length > MaxFrameSize {
+			l.logger.Warn("dropping torn tail: implausible frame length", "offset", pos, "declared", length)
+			break
+		}
 		if length > remaining {
 			l.logger.Warn("dropping torn tail: payload shorter than declared",
 				"offset", pos, "declared", length, "remaining", remaining)
