@@ -46,7 +46,7 @@ func Open(path string, logger *slog.Logger) (*Log, error) {
 	}
 	info, err := file.Stat()
 	if err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, fmt.Errorf("eventlog: stat %s: %w", path, err)
 	}
 	l := &Log{
@@ -59,7 +59,7 @@ func Open(path string, logger *slog.Logger) (*Log, error) {
 	// Appends fsync the file's contents, but a newly created file also needs its
 	// directory entry synced or a crash can lose the whole log.
 	if err := syncDir(filepath.Dir(path)); err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, err
 	}
 
@@ -72,7 +72,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("eventlog: open dir: %w", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	if err := d.Sync(); err != nil {
 		return fmt.Errorf("eventlog: fsync dir: %w", err)
 	}
@@ -141,7 +141,7 @@ func (l *Log) ReadFrom(offset int64) ([]event.Event, error) {
 	if err != nil {
 		return nil, fmt.Errorf("eventlog: open for read: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	info, err := file.Stat()
 	if err != nil {
@@ -202,11 +202,11 @@ func (l *Log) ReadFrom(offset int64) ([]event.Event, error) {
 
 func (l *Log) Close() error {
 	if err := l.buf.Flush(); err != nil {
-		l.file.Close()
+		_ = l.file.Close()
 		return fmt.Errorf("eventlog: flush on close: %w", err)
 	}
 	if err := l.file.Sync(); err != nil {
-		l.file.Close()
+		_ = l.file.Close()
 		return fmt.Errorf("eventlog: fsync on close: %w", err)
 	}
 	return l.file.Close()

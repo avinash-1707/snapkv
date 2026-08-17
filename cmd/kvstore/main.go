@@ -80,7 +80,7 @@ func runDemo(logger *slog.Logger, args []string) error {
 	if err != nil {
 		return fmt.Errorf("temp dir: %w", err)
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	w.dir = dir
 
 	logger.Info("demo started", "component", "cmd", "dir", dir, "ops", w.ops, "clients", w.clients)
@@ -218,7 +218,7 @@ func verify(logger *slog.Logger, dir string) error {
 	if err != nil {
 		return err
 	}
-	defer log.Close()
+	defer func() { _ = log.Close() }()
 
 	tail, err := log.ReadFrom(snap.LogOffset)
 	if err != nil {

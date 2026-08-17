@@ -62,7 +62,7 @@ func readLogFrom(t *testing.T, dir string, offset int64) []event.Event {
 	if err != nil {
 		t.Fatalf("open log: %v", err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 
 	events, err := l.ReadFrom(offset)
 	if err != nil {

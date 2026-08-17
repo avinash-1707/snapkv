@@ -24,7 +24,7 @@ func openLog(t *testing.T) (*eventlog.Log, string) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	t.Cleanup(func() { l.Close() })
+	t.Cleanup(func() { _ = l.Close() })
 	return l, path
 }
 
@@ -207,7 +207,7 @@ func TestZeroLengthTrailingFrameIsDropped(t *testing.T) {
 	if _, err := junk.Write([]byte{0, 0, 0, 0}); err != nil {
 		t.Fatalf("write junk: %v", err)
 	}
-	junk.Close()
+	_ = junk.Close()
 
 	got, err := l.ReadFrom(0)
 	if err != nil {
@@ -272,7 +272,7 @@ func TestOpenResumesExistingLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	defer second.Close()
+	defer func() { _ = second.Close() }()
 
 	if second.Offset() != endOffset {
 		t.Fatalf("reopened offset %d, want %d", second.Offset(), endOffset)

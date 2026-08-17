@@ -47,19 +47,19 @@ func save(path string, snap Snapshot, beforeRename func() error) error {
 	tmp := filepath.Join(dir, TempName)
 
 	if err := writeTemp(tmp, payload); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return err
 	}
 
 	if beforeRename != nil {
 		if err := beforeRename(); err != nil {
-			os.Remove(tmp)
+			_ = os.Remove(tmp)
 			return fmt.Errorf("snapshot: interrupted before rename: %w", err)
 		}
 	}
 
 	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return fmt.Errorf("snapshot: rename: %w", err)
 	}
 
@@ -74,11 +74,11 @@ func writeTemp(tmp string, payload []byte) error {
 		return fmt.Errorf("snapshot: create temp: %w", err)
 	}
 	if _, err := file.Write(payload); err != nil {
-		file.Close()
+		_ = file.Close()
 		return fmt.Errorf("snapshot: write temp: %w", err)
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
+		_ = file.Close()
 		return fmt.Errorf("snapshot: fsync temp: %w", err)
 	}
 	if err := file.Close(); err != nil {
@@ -92,7 +92,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("snapshot: open dir: %w", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	if err := d.Sync(); err != nil {
 		return fmt.Errorf("snapshot: fsync dir: %w", err)
 	}

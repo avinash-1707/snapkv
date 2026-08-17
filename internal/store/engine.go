@@ -102,7 +102,7 @@ func Open(cfg Config) (*Engine, error) {
 	snapshotPath := filepath.Join(cfg.Dir, SnapshotFileName)
 	snap, err := snapshot.Load(snapshotPath)
 	if err != nil {
-		log.Close()
+		_ = log.Close()
 		return nil, err
 	}
 
@@ -112,12 +112,12 @@ func Open(cfg Config) (*Engine, error) {
 	}
 	tail, err := log.ReadFrom(startOffset)
 	if err != nil {
-		log.Close()
+		_ = log.Close()
 		return nil, err
 	}
 
 	if err := validateRestore(snap, tail); err != nil {
-		log.Close()
+		_ = log.Close()
 		return nil, err
 	}
 
