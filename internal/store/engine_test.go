@@ -53,15 +53,20 @@ func startEngine(t *testing.T, cfg store.Config) (*store.Engine, context.CancelF
 // readLog replays the raw log from byte zero, ignoring any snapshot.
 func readLog(t *testing.T, dir string) []event.Event {
 	t.Helper()
+	return readLogFrom(t, dir, 0)
+}
+
+func readLogFrom(t *testing.T, dir string, offset int64) []event.Event {
+	t.Helper()
 	l, err := eventlog.Open(filepath.Join(dir, store.LogFileName), testLogger())
 	if err != nil {
 		t.Fatalf("open log: %v", err)
 	}
 	defer l.Close()
 
-	events, err := l.ReadFrom(0)
+	events, err := l.ReadFrom(offset)
 	if err != nil {
-		t.Fatalf("read log: %v", err)
+		t.Fatalf("read log from %d: %v", offset, err)
 	}
 	return events
 }
