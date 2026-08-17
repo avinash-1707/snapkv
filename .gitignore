@@ -1,0 +1,8 @@
+# build output
+/kvstore
+/bin/
+
+# runtime data (WAL + snapshots)
+/data/
+*.log
+*.tmp
